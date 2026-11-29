@@ -25,13 +25,30 @@ class IO_JPEG2000_Box {
     var $lboxZero = false;  // LBox was 0 (box extends to the end of file)
     var $truncated = false;
 
-    static $superBoxTypes = array('jp2h', 'res ', 'uinf', 'jpch', 'jplh', 'cgrp', 'ftbl', 'asoc');
+    // T.800 Annex I, T.801 | ISO/IEC 15444-2 Annex M (comp M.11.10, drep M.11.15, jclx M.11.21, j2cx M.11.23, grp M.11.25)
+    static $superBoxTypes = array('jp2h', 'res ', 'uinf', 'jpch', 'jplh', 'cgrp', 'ftbl', 'asoc',
+                                  'comp', 'drep', 'jclx', 'j2cx', 'grp ');
     static $enumCSName = array(
         0 => 'bi-level', 1 => 'YCbCr(1)', 3 => 'YCbCr(2)', 4 => 'YCbCr(3)', 9 => 'PhotoYCC',
         11 => 'CMY', 12 => 'CMYK', 13 => 'YCCK', 14 => 'CIELab', 15 => 'bi-level(2)',
         16 => 'sRGB', 17 => 'greyscale', 18 => 'sYCC', 19 => 'CIEJab', 20 => 'e-sRGB',
-        21 => 'ROMM-RGB', 22 => 'YPbPr(1125/60)', 23 => 'YPbPr(1250/50)', 24 => 'e-sYCC');
+        21 => 'ROMM-RGB', 22 => 'YPbPr(1125/60)', 23 => 'YPbPr(1250/50)', 24 => 'e-sYCC',
+        25 => 'scRGB', 26 => 'scRGB grey');  // T.801 | ISO/IEC 15444-2 Table M.25
     static $channelTypeName = array(0 => 'colour', 1 => 'opacity', 2 => 'premultiplied opacity', 65535 => 'unspecified');
+    // code points of Rec. ITU-T H.273 for the parameterized colourspace (colr METH 5)
+    static $colourPrimariesName = array(
+        1 => 'BT.709', 2 => 'unspecified', 4 => 'BT.470M', 5 => 'BT.601 625', 6 => 'BT.601 525', 7 => 'SMPTE 240M',
+        8 => 'generic film', 9 => 'BT.2020', 10 => 'SMPTE ST 428-1', 11 => 'SMPTE RP 431-2', 12 => 'SMPTE EG 432-1',
+        22 => 'EBU Tech. 3213-E');
+    static $transferCharacteristicsName = array(
+        1 => 'BT.709', 2 => 'unspecified', 4 => 'gamma 2.2', 5 => 'gamma 2.8', 6 => 'BT.601', 7 => 'SMPTE 240M',
+        8 => 'linear', 9 => 'log 100:1', 10 => 'log 316:1', 11 => 'IEC 61966-2-4', 12 => 'BT.1361', 13 => 'IEC 61966-2-1',
+        14 => 'BT.2020 10 bit', 15 => 'BT.2020 12 bit', 16 => 'SMPTE ST 2084 (PQ)', 17 => 'SMPTE ST 428-1',
+        18 => 'ARIB STD-B67 (HLG)');
+    static $matrixCoefficientsName = array(
+        0 => 'identity', 1 => 'BT.709', 2 => 'unspecified', 4 => 'FCC', 5 => 'BT.601 625', 6 => 'BT.601 525',
+        7 => 'SMPTE 240M', 8 => 'YCgCo', 9 => 'BT.2020 non-constant', 10 => 'BT.2020 constant', 11 => 'SMPTE ST 2085',
+        12 => 'chromaticity-derived non-constant', 13 => 'chromaticity-derived constant', 14 => 'ICtCp');
 
     function __construct($type, $fields = null) {
         if (strlen($type) !== 4) {
@@ -115,9 +132,22 @@ class IO_JPEG2000_Box {
             $f['APPROX'] = $bit->getUI8();
             if ($f['METH'] === 1) {
                 $f['EnumCS'] = $bit->getUI32BE();
+                // EP of CIELab (14) and CIEJab (19): T.801 | ISO/IEC 15444-2 M.11.7.4 (absent: default values)
+                if ((($f['EnumCS'] === 14) || ($f['EnumCS'] === 19)) && ($len > 7)) {
+                    $f['EP'] = substr($data, 7);
+                    return $f;
+                }
             } elseif (($f['METH'] === 2) || ($f['METH'] === 3)) {
                 $f['ICC'] = substr($data, 3);
                 return $f;
+            } elseif (($f['METH'] === 5) && ($len === 10)) {
+                // parameterized colourspace (Rec. ITU-T H.273): T.814 | ISO/IEC 15444-15 D.4.3, T.801 M.11.7.3.4
+                $f['COLPRIMS'] = $bit->getUI16BE();
+                $f['TRANSFC'] = $bit->getUI16BE();
+                $f['MATCOEFFS'] = $bit->getUI16BE();
+                $v = $bit->getUI8();
+                $f['VIDFRNG'] = $v >> 7;
+                $f['VIDFRNG_RSVD'] = $v & 0x7F;
             } else {
                 $f['Data'] = substr($data, 3);
                 return $f;
@@ -231,8 +261,16 @@ class IO_JPEG2000_Box {
             $bit->putUI8($f['APPROX']);
             if ($f['METH'] === 1) {
                 $bit->putUI32BE($f['EnumCS']);
+                if (isset($f['EP'])) {
+                    $bit->putData($f['EP']);
+                }
             } elseif (($f['METH'] === 2) || ($f['METH'] === 3)) {
                 $bit->putData($f['ICC']);
+            } elseif (($f['METH'] === 5) && isset($f['COLPRIMS'])) {
+                $bit->putUI16BE($f['COLPRIMS']);
+                $bit->putUI16BE($f['TRANSFC']);
+                $bit->putUI16BE($f['MATCOEFFS']);
+                $bit->putUI8(($f['VIDFRNG'] << 7) | $f['VIDFRNG_RSVD']);
             } else {
                 $bit->putData($f['Data']);
             }
@@ -272,6 +310,32 @@ class IO_JPEG2000_Box {
         return $bit->output();
     }
     /*
+     * colr METH 5 fields: COLPRIMS:9(BT.2020) TRANSFC:16(SMPTE ST 2084 (PQ)) MATCOEFFS:9(...) VIDFRNG:1
+     */
+    static function h273String($f) {
+        return "COLPRIMS:".self::codeName(self::$colourPrimariesName, $f['COLPRIMS']).
+            " TRANSFC:".self::codeName(self::$transferCharacteristicsName, $f['TRANSFC']).
+            " MATCOEFFS:".self::codeName(self::$matrixCoefficientsName, $f['MATCOEFFS']).
+            " VIDFRNG:{$f['VIDFRNG']}";
+    }
+    static function codeName($names, $v) {
+        return isset($names[$v]) ? "$v({$names[$v]})" : (string) $v;
+    }
+    /*
+     * EP of the enumerated method (T.801 | ISO/IEC 15444-2 Table M.30 CIELab, M.31 CIEJab)
+     */
+    static function epString($enumCS, $ep) {
+        if (($enumCS === 14) && (strlen($ep) === 28)) {
+            $v = array_values(unpack('N7', $ep));
+            return vsprintf('EP:RL:%d OL:%d RA:%d OA:%d RB:%d OB:%d IL:0x%08X', $v);
+        }
+        if (($enumCS === 19) && (strlen($ep) === 24)) {
+            $v = array_values(unpack('N6', $ep));
+            return vsprintf('EP:RJ:%d OJ:%d RA:%d OA:%d RB:%d OB:%d', $v);
+        }
+        return "EP:".strlen($ep)." bytes";
+    }
+    /*
      * resolution in pixels per inch, or null
      */
     function resolutionDPI() {
@@ -302,7 +366,11 @@ class IO_JPEG2000_Box {
             $str = "METH:{$f['METH']} PREC:{$f['PREC']} APPROX:{$f['APPROX']}";
             if (isset($f['EnumCS'])) {
                 $cs = $f['EnumCS'];
-                return $str." EnumCS:$cs".(isset(self::$enumCSName[$cs]) ? '('.self::$enumCSName[$cs].')' : '');
+                $str .= " EnumCS:$cs".(isset(self::$enumCSName[$cs]) ? '('.self::$enumCSName[$cs].')' : '');
+                return isset($f['EP']) ? $str.' '.self::epString($cs, $f['EP']) : $str;
+            }
+            if (isset($f['COLPRIMS'])) {
+                return $str.' '.self::h273String($f);
             }
             if (isset($f['ICC'])) {
                 $icc = $f['ICC'];
