@@ -5,7 +5,7 @@ English version: [README.en.md](README.en.md)
 
 JPEG 2000 の JP2 ファイルとコードストリーム (J2K) を解釈・編集する為の PHP ライブラリです。IO_Bit が必要です。
 JP2 のボックスとコードストリームのマーカー・タイルパートを読み込み、ダンプ、値の書き換えをして、ファイルを作り直せます。
-画像の要約、ICC プロファイルの取り出しと差し替え、コメント (COM) の編集、コードストリームの取り出しと JP2 への包み直しができます。
+画像の要約、ICC プロファイルの取り出しと差し替え、コメント (COM) の編集、コードストリームの取り出しと JP2 (HTJ2K のコードストリームの場合は JPH) への包み直しができます。
 画像データの復号 (ウェーブレット・エントロピー符号) はしません。
 利用に制限はかけません。コピーも改変もご自由にどうぞ。MIT ライセンスにしました。
 
@@ -93,7 +93,7 @@ Box:jp2c offset:77 length:3154
 % php vendor/yoya/io_jpeg2000/sample/jp2extract.php -f icc.jp2 -i > out.icc
 ```
 
-- jp2wrap.php (コードストリームを JP2 に包む。ICC プロファイル `-i`、最後のコンポーネントをアルファにする `-a`)
+- jp2wrap.php (コードストリームを JP2 に包む。HTJ2K のコードストリームは JPH に包む。ICC プロファイル `-i`、最後のコンポーネントをアルファにする `-a`)
 
 ```
 % php vendor/yoya/io_jpeg2000/sample/jp2wrap.php -f rgb.j2k > rgb.jp2
@@ -137,14 +137,14 @@ file_put_contents('out.jp2', $jp2->build());
 
 | クラス | 役割 |
 |---|---|
-| `IO_JPEG2000` | ファイル全体。JP2 のボックス木 (`boxes`) か、生のコードストリーム (`codestream`) の parse / build / dump、要約、色空間の差し替え、JP2 への包み直し |
+| `IO_JPEG2000` | ファイル全体。JP2 のボックス木 (`boxes`) か、生のコードストリーム (`codestream`) の parse / build / dump、要約、色空間の差し替え、JP2 / JPH への包み直し |
 | `IO_JPEG2000_Box` | ボックス 1 個。中身を解釈した `fields` と元のバイト列 `data`、スーパーボックスなら子 (`boxes`)、jp2c ならコードストリーム (`codestream`) を持つ |
 | `IO_JPEG2000_Codestream` | コードストリーム。メインヘッダのマーカー (`mainHeader`)、タイルパート (`tileParts`)、EOC |
 | `IO_Bit` (別パッケージ) | バイト・ビット単位の読み書き |
 
 - 入力の先頭が JP2 のシグネチャなら JP2 (JPX) として、SOC と SIZ マーカーならコードストリームとして読みます。
-- ボックスは jP, ftyp, ihdr, bpcc, colr, pclr, cmap, cdef, resc, resd, xml, uuid, ulst, url を解釈します。jp2h, res, uinf などはスーパーボックスとして中を読みます。XLBox (64 ビット長) と LBox 0 (ファイル末尾まで) も扱います。
-- マーカーは SIZ, COD, COC, QCD, QCC, RGN, POC, TLM, CRG, COM, SOT, CAP を解釈します。それ以外 (PLT, PLM, PPT, PPM など) はバイト列のまま持ちます。タイルパートのビットストリームは解釈しません。
+- ボックスは jP, ftyp, ihdr, bpcc, colr, pclr, cmap, cdef, resc, resd, xml, uuid, ulst, url を解釈します。colr は METH 1 (CIELab と CIEJab の EP を含む)、2、3、5 (Rec. ITU-T H.273 のコードポイントで指定する色空間。JPH と JPX) を解釈します。jp2h, res, uinf と、JPX の jpch, jplh, cgrp, ftbl, asoc, comp, drep, jclx, j2cx, grp はスーパーボックスとして中を読みます。XLBox (64 ビット長) と LBox 0 (ファイル末尾まで) も扱います。
+- マーカーは SIZ, COD, COC, QCD, QCC, RGN, POC, TLM, CRG, COM, SOT, CAP, PRF と、HTJ2K (ISO/IEC 15444-15) の CPF を解釈します。COD と COC は、ISO/IEC 15444-2 の DFS・ADS インデックス (分解レベル数フィールド) と ATK インデックス (変換フィールド) も解釈します。dump と getInfo は Rsiz、CAP (HTJ2K の Ccap15)、コードブロックスタイル (HT コードブロック) の意味も表示します。それ以外 (PLT, PLM, PPT, PPM や ISO/IEC 15444-2 のマーカーなど) はバイト列のまま持ちます。タイルパートのビットストリームは解釈しません。
 - build は、ボックスやマーカーの `data` が残っていればそのまま書き、`data` を `null` にしたものだけ `fields` から作り直します (IO_ICC のタグと同じ考え方)。タイルパートの Psot は書き出す長さに合わせて直します (0 は 0 のまま)。
 - 途中で切れたファイルは、読めたところまでを木にし、`warnings` に記録します。
 
@@ -155,6 +155,7 @@ file_put_contents('out.jp2', $jp2->build());
 - タイルパートのヘッダを変えて長さが変わっても、TLM マーカーの長さは直しません。
 - `setICCProfile()` は METH 2 (JP2 の制限付き ICC) で書きます。プロファイルがその制限 (グレーか、3 成分の行列・TRC 型) に合うかは確かめません。
 - JPX の複数コードストリームやフラグメント表などは、ボックスとして読み書きするだけです。`getCodestream()` は最初の jp2c を返します。
+- ISO/IEC 15444-2 の拡張を使うコードストリームは `buildJP2FromCodestream()` で包めません (JPX ファイルと reader requirements ボックスが必要なため、例外になります)。
 
 # Test
 
@@ -169,6 +170,12 @@ IO_Bit は `vendor/` (composer install した場合) か include_path から読�
 
 - ITU-T T.800 | ISO/IEC 15444-1 JPEG 2000 image coding system: Core coding system
   - https://www.itu.int/rec/T-REC-T.800
+- ITU-T T.801 | ISO/IEC 15444-2 JPEG 2000 image coding system: Extensions
+  - https://www.itu.int/rec/T-REC-T.801
+- ITU-T T.814 | ISO/IEC 15444-15 High-Throughput JPEG 2000 (HTJ2K)
+  - https://www.itu.int/rec/T-REC-T.814
+- ITU-T H.273 Coding-independent code points for video signal type identification (colr METH 5)
+  - https://www.itu.int/rec/T-REC-H.273
 - OpenJPEG
   - https://www.openjpeg.org/
 

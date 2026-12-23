@@ -286,7 +286,7 @@ foreach ($madeFiles as $name => $bytes) {
 $names = array_keys($madeFiles);
 sort($names);
 check("data files", $names, array_values(array_diff(array_map('basename', glob("$dataDir/*")), array('make.php'))));
-$validFiles = array('full.jp2', 'xlbox.jp2', 'raw.j2k');
+$validFiles = array('full.jp2', 'xlbox.jp2', 'raw.j2k', 'ht.jph', 'part2.jpx');
 
 // full.jp2: boxes
 $full = file_get_contents("$dataDir/full.jp2");
@@ -391,7 +391,8 @@ check("EOC", array(true, ''), array($cs->eoc, $cs->trailing));
 check("full.jp2 info", array('Format' => 'JP2', 'Compatibility' => 'jp2 ,jpx ', 'ColourSpace' => 'sRGB', 'Palette' => '2 entries',
       'Alpha' => 'opacity', 'CaptureResolution' => '100.00x100.00 dpi',
       'DisplayResolution' => sprintf('%.2fx%.2f dpi', 11811 / 10 * 0.0254, 11810 * 0.0254),
-      'OtherBoxes' => 'xml ,uuid,uinf,free', 'Profile' => '0x0000', 'Width' => 5, 'Height' => 3,
+      'OtherBoxes' => 'xml ,uuid,uinf,free', 'Profile' => '0x0000',
+      'Capabilities' => 'Part 15 (HTONLY SINGLEHT RGNFREE HOMOGENEOUS HTREV MAGB 11)', 'Width' => 5, 'Height' => 3,
       'Components' => array(array('Depth' => 8, 'Signed' => 0, 'XRsiz' => 1, 'YRsiz' => 1), array('Depth' => 8, 'Signed' => 0, 'XRsiz' => 1, 'YRsiz' => 1),
                             array('Depth' => 8, 'Signed' => 1, 'XRsiz' => 2, 'YRsiz' => 2)),
       'TileWidth' => 3, 'TileHeight' => 3, 'Tiles' => 2, 'Progression' => 'RPCL', 'Layers' => 2, 'MCT' => 1, 'Levels' => 1,
@@ -418,6 +419,114 @@ $info = $j->getInfo();
 check("raw.j2k info", array('J2K (codestream)', 'LRCP', '9-7 irreversible', '16x16', 2, array(array('Depth' => 12, 'Signed' => 0, 'XRsiz' => 1, 'YRsiz' => 1))),
       array($info['Format'], $info['Progression'], $info['Wavelet'], $info['CodeBlock'], $info['Levels'], $info['Components']));
 check("raw.j2k no boxes", array(array(), null, null), array($j->findAll('jp2h/colr'), $j->find('jp2h'), $j->getICCProfile()));
+
+// ht.jph: JPH, colr with the parameterized colourspace (METH 5)
+$j = parseJ2(file_get_contents("$dataDir/ht.jph"));
+check("ht.jph", array(array(), array(), array('jP  ', 'ftyp', array('jp2h' => array('ihdr', 'colr')), 'jp2c'),
+                      array('METH' => 5, 'PREC' => 0, 'APPROX' => 0, 'COLPRIMS' => 9, 'TRANSFC' => 16, 'MATCOEFFS' => 9,
+                            'VIDFRNG' => 1, 'VIDFRNG_RSVD' => 0), htCodestream()),
+      array($j->warnings, $j->getCodestream()->warnings, boxTree($j->boxes), $j->find('jp2h/colr')->fields, $j->find('jp2c')->data));
+$info = $j->getInfo();
+check("ht.jph info", array('JPH', 'jph ', 'H.273 COLPRIMS:9(BT.2020) TRANSFC:16(SMPTE ST 2084 (PQ)) MATCOEFFS:9(BT.2020 non-constant) VIDFRNG:1'),
+      array($info['Format'], $info['Compatibility'], $info['ColourSpace']));
+// part2.jpx: JPX superboxes (T.801 Annex M), a codestream with Part 2 extensions
+$j = parseJ2(file_get_contents("$dataDir/part2.jpx"));
+check("part2.jpx", array(array(), array(), array('jP  ', 'ftyp', 'rreq', array('jp2h' => array('ihdr', 'colr')), array('grp ' => array('xml ')),
+                                                 array('comp' => array('copt', 'inst')), array('drep' => array('gtso')), array('jclx' => array('jlxi')),
+                                                 'jp2c', array('j2cx' => array('j2ci', 'jp2c'))),
+                         array('XML' => '<g/>'), part2Codestream(), rawCodestream()),
+      array($j->warnings, $j->getCodestream()->warnings, boxTree($j->boxes), $j->find('grp /xml ')->fields,
+            $j->getCodestream()->build(), $j->find('j2cx/jp2c')->codestream->build()));
+$info = $j->getInfo();
+check("part2.jpx info", array('JPX', 'rreq,grp ,comp,drep,jclx,j2cx',
+                              '0x8061 (Part 2: variable DC offset, arbitrary decomposition style, arbitrary transformation kernel)', 2, 'ATK index 2'),
+      array($info['Format'], $info['OtherBoxes'], $info['Profile'], $info['Levels'], $info['Wavelet']));
+// EP of the enumerated method (T.801 M.11.7.4): CIELab, CIEJab
+$ep = pack('N7', 100, 0, 255, 128, 255, 128, 0x00443530);
+$colr = IO_JPEG2000_Box::parseContent('colr', "\x01\x00\x00".pack('N', 14).$ep);
+$box = new IO_JPEG2000_Box('colr', $colr);
+check("colr CIELab EP", array(array('METH' => 1, 'PREC' => 0, 'APPROX' => 0, 'EnumCS' => 14, 'EP' => $ep), "\x01\x00\x00".pack('N', 14).$ep,
+                              'METH:1 PREC:0 APPROX:0 EnumCS:14(CIELab) EP:RL:100 OL:0 RA:255 OA:128 RB:255 OB:128 IL:0x00443530'),
+      array($colr, $box->buildContent(), $box->fieldsString()));
+$box = new IO_JPEG2000_Box('colr', IO_JPEG2000_Box::parseContent('colr', "\x01\x00\x00".pack('N', 19).pack('N6', 100, 0, 255, 128, 255, 128)));
+check("colr CIEJab EP", 'METH:1 PREC:0 APPROX:0 EnumCS:19(CIEJab) EP:RJ:100 OJ:0 RA:255 OA:128 RB:255 OB:128', $box->fieldsString());
+checkThrows("colr sRGB with extra bytes", '/^IO_JPEG2000_Exception: colr box has 1 extra bytes$/',
+            function () { IO_JPEG2000_Box::parseContent('colr', "\x01\x00\x00".pack('N', 16)."\x00"); });
+$box = new IO_JPEG2000_Box('colr', IO_JPEG2000_Box::parseContent('colr', "\x05\x00\x00".pack('nnn', 1, 13, 0)));
+check("colr METH 5 of a wrong length kept as Data", 'METH:5 PREC:0 APPROX:0 Data:6 bytes', $box->fieldsString());
+$box = new IO_JPEG2000_Box('colr', array('METH' => 1, 'PREC' => 0, 'APPROX' => 0, 'EnumCS' => 25));
+check("colr scRGB (T.801 Table M.25)", 'METH:1 PREC:0 APPROX:0 EnumCS:25(scRGB)', $box->fieldsString());
+// XTsiz 0 (not allowed, T.800 Table A.9): getInfo() has no Tiles instead of dividing by zero
+$j = parseJ2(substr_replace(rawCodestream(), pack('N', 0), 2 + 4 + 2 + 16, 4));
+try {
+    $info = $j->getInfo();
+    $err = null;
+} catch (Throwable $e) {
+    $info = array();
+    $err = get_class($e).': '.$e->getMessage();
+}
+check("getInfo with XTsiz 0", array(null, 0, false), array($err, $info['TileWidth'], isset($info['Tiles'])));
+
+// Part 2: a DFS index in Levels (T.801 Table A.9), an ATK index in Transformation (T.801 Table A.10)
+$cs = new IO_JPEG2000_Codestream();
+$cs->parse(part2Codestream());
+$coc = $cs->getMarker('COC')['fields'];
+check("Part 2 COC with a DFS index", array(array(), 0x81, array(array('PPx' => 7, 'PPy' => 7), array('PPx' => 8, 'PPy' => 8), array('PPx' => 8, 'PPy' => 8)), 2),
+      array($cs->warnings, $coc['Levels'], $coc['PrecinctSizes'], $coc['Transformation']));
+check("Part 2 rebuild", md5(part2Codestream()), md5($cs->build()));
+foreach ($cs->mainHeader as $i => $m) {
+    if (in_array($m['name'], array('COD', 'COC'), true)) {
+        $cs->mainHeader[$i]['data'] = null;
+    }
+}
+check("Part 2 rebuild from fields", md5(part2Codestream()), md5($cs->build()));
+$info = $cs->getInfo();
+check("Part 2 info", array(2, 'ATK index 2'), array($info['Levels'], $info['Wavelet']));
+ob_start();
+$cs->dump();
+$out = ob_get_clean();
+check("Part 2 dump", array(1, 1), array(substr_count($out, "    Levels:2 CodeBlock:64x64 CodeBlockStyle:0x00 Transformation:2 (ATK index 2)\n"),
+                                        substr_count($out, "    Levels:129 (DFS index 1) CodeBlock:64x64 CodeBlockStyle:0x00 Transformation:2 (ATK index 2)\n")));
+check("Part 2 marker names (T.801 Table A.19)", array(array('SOC', 'SIZ', 'DCO', 'DFS', 'ATK', 'COD', 'COC', 'QCD'), array('SOT', 'RLT', 'SOD')),
+      array(markerNames($cs->mainHeader), markerNames($cs->tileParts[0]['markers'])));
+// PRF (T.800 A.5.3: after SIZ, Rsiz 0x0FFF), CPF (T.814 A.6)
+$data = substr_replace(substr_replace(rawCodestream(), pack('n', 0x0FFF), 6, 2), jp2Marker(0xFF56, pack('n', 1)), 2 + 2 + 41, 0);
+$cs = parseJ2($data)->getCodestream();
+check("PRF", array(array(), array('SOC', 'SIZ', 'PRF', 'COD', 'QCD', 'COM'), array('Pprf' => array(1), 'PRFnum' => 4096), md5($data)),
+      array($cs->warnings, markerNames($cs->mainHeader), $cs->getMarker('PRF')['fields'], md5($cs->build())));
+$cs = parseJ2(htCodestream())->getCodestream();
+check("CPF", array(array(), array('Pcpf' => array(1), 'CPFnum' => 0)), array($cs->warnings, $cs->getMarker('CPF')['fields']));
+// HTJ2K: Rsiz (T.800 Table A.10), CAP Ccap15 (T.814 Table A.2), code-block style (T.814 A.4) in dump() and getInfo()
+ob_start();
+$cs->dump();
+$out = ob_get_clean();
+foreach (array("    Rsiz:0x4000 (extended capabilities in CAP) Xsiz:8 Ysiz:4 XOsiz:0 YOsiz:0\n",
+               "    Pcap:0x00020000 Ccap15:0xC023 (MIXED SINGLEHT RGNFREE HOMOGENEOUS HTIRV MAGB 11)\n",
+               "    Levels:2 CodeBlock:64x64 CodeBlockStyle:0x40 (HT) Transformation:0 (9-7 irreversible)\n",
+               "    Levels:2 CodeBlock:64x64 CodeBlockStyle:0xC2 (HT or Part 1, RESET) Transformation:0 (9-7 irreversible)\n",
+               "    Levels:2 CodeBlock:64x64 CodeBlockStyle:0x48 (HT, CAUSAL) Transformation:0 (9-7 irreversible)\n",
+               "    Pcpf:[1] CPFnum:0\n") as $line) {
+    check("HTJ2K dump has ".json_encode($line), 1, substr_count($out, $line));
+}
+$info = $cs->getInfo();
+check("HTJ2K info", array('0x4000 (extended capabilities in CAP)', 'Part 15 (MIXED SINGLEHT RGNFREE HOMOGENEOUS HTIRV MAGB 11)', 'HT'),
+      array($info['Profile'], $info['Capabilities'], $info['CodeBlockStyle']));
+check("rsizString", array('', 'Profile 1', '4k IMF Single Tile Lossy Sublevel 2 Mainlevel 5', 'Broadcast Contribution Multi-tile Mainlevel 3',
+                          'profile in PRF', 'Part 2: variable DC offset, arbitrary decomposition style, arbitrary transformation kernel',
+                          'Part 2: arbitrary decomposition style, extended capabilities in CAP', 'reserved'),
+      array_map(array('IO_JPEG2000_Codestream', 'rsizString'), array(0, 2, 0x0525, 0x0203, 0x0FFF, 0x8061, 0xC020, 0x1000)));
+check("capabilities", array(2 => 0x4000, 15 => 0x0025),
+      IO_JPEG2000_Codestream::capabilities(array('Pcap' => 0x40020000, 'Ccap' => array(0x4000, 0x0025))));
+check("ccap15String MAGB", array('HTONLY SINGLEHT RGNFREE HOMOGENEOUS HTREV MAGB 8', 'HTDECLARED MULTIHT RGN HETEROGENEOUS HTIRV MAGB 31',
+                                 'HTONLY SINGLEHT RGNFREE HOMOGENEOUS HTREV MAGB 74'),
+      array_map(array('IO_JPEG2000_Codestream', 'ccap15String'), array(0, 0xB834, 0x001F)));
+check("codeBlockStyleString", array('', 'BYPASS, RESTART, SEGMARK', 'HT', 'HT or Part 1, RESET, CAUSAL, ERTERM, SEGMARK'),
+      array_map(array('IO_JPEG2000_Codestream', 'codeBlockStyleString'), array(0, 0x25, 0x45, 0xFF)));
+check("wordsToNumber", array(4095 + 2 + (3 << 16) + (4 << 32), null),
+      array(IO_JPEG2000_Codestream::wordsToNumber(array(2, 3, 4), 4095), IO_JPEG2000_Codestream::wordsToNumber(array(1, 1, 1, 1), 4095)));
+check("levelsString", array('5', '129 (DFS index 1)', '255 (ADS index 127)', '128 (reserved)'),
+      array(IO_JPEG2000_Codestream::levelsString(5), IO_JPEG2000_Codestream::levelsString(0x81),
+            IO_JPEG2000_Codestream::levelsString(0xFF, true), IO_JPEG2000_Codestream::levelsString(0x80)));
 
 // build(): byte-identical, also when made from fields
 foreach ($validFiles as $file) {
@@ -452,6 +561,13 @@ $j2->setICCProfile($newICC, 3);
 $j3 = parseJ2($j2->build());
 check("edit setICCProfile", array(array('METH' => 3, 'PREC' => 0, 'APPROX' => 0, 'ICC' => $newICC), $newICC, 2),
       array($j3->find('jp2h/colr')->fields, $j3->getICCProfile(), count($j3->findAll('jp2h/colr'))));
+// a marker segment is at most 65535 bytes long (16-bit length): longer ones are not written
+$cs = parseJ2(rawCodestream())->getCodestream();
+$cs->addComment(str_repeat('a', 65531));  // Lcom 65535
+check("COM of 65535 bytes", array('raw j2k', str_repeat('a', 65531)), parseJ2($cs->build())->getCodestream()->getComments());
+$cs->addComment(str_repeat('a', 65532));
+checkThrows("COM longer than 65535 bytes", '/^IO_JPEG2000_Exception: COM marker segment length:65536 longer than 65535$/',
+            function () use ($cs) { $cs->build(); });
 $j = parseJ2(file_get_contents("$dataDir/raw.j2k"));
 checkThrows("setColr without jp2h", '/^IO_JPEG2000_Exception: no jp2h box$/', function () use ($j) { $j->setEnumColourSpace(16); });
 $j->getCodestream()->addComment('more');
@@ -470,6 +586,12 @@ check("buildJP2FromCodestream bpcc, alpha", array(0xFF, array(7, 7, 0x87), 16,
                                                         array('Cn' => 2, 'Typ' => 1, 'Asoc' => 0))),
       array($j->find('jp2h/ihdr')->fields['BPC'], $j->find('jp2h/bpcc')->fields['BPC'], $j->find('jp2h/colr')->fields['EnumCS'],
             $j->find('jp2h/cdef')->fields['Channels']));
+// an HTJ2K codestream goes into JPH (T.814 D.3), one with Part 2 extensions is refused (it needs JPX)
+$j = parseJ2(IO_JPEG2000::buildJP2FromCodestream(htCodestream()));
+check("buildJP2FromCodestream HTJ2K is JPH", array(array(), array('BR' => 'jph ', 'MinV' => 0, 'CL' => array('jph ')), 'JPH', htCodestream()),
+      array($j->warnings, $j->find('ftyp')->fields, $j->getInfo()['Format'], $j->find('jp2c')->data));
+checkThrows("buildJP2FromCodestream Part 2", '/^IO_JPEG2000_Exception: the codestream uses ISO\/IEC 15444-2 extensions \(Rsiz:0x8061 Pcap:0x00000000\)/',
+            function () { IO_JPEG2000::buildJP2FromCodestream(part2Codestream()); });
 
 // dump(): no warnings / notices
 $warnings = array();
@@ -505,7 +627,8 @@ foreach (array("Box:jP   offset:0 length:12\n    Signature:0x0D0A870A\n",
                "        Scod:7 (precincts:1 SOP:1 EPH:1) Progression:RPCL Layers:2 MCT:1\n",
                "        Levels:1 CodeBlock:32x16 CodeBlockStyle:0x00 Transformation:1 (5-3 reversible)\n",
                "        Precincts: 32x64 128x256\n",
-               "        Levels:0 CodeBlock:64x64 CodeBlockStyle:0x40 Transformation:0 (9-7 irreversible)\n",
+               "        Levels:0 CodeBlock:64x64 CodeBlockStyle:0x40 (HT) Transformation:0 (9-7 irreversible)\n",
+               "        Pcap:0x00020000 Ccap15:0x0003 (HTONLY SINGLEHT RGNFREE HOMOGENEOUS HTREV MAGB 11)\n",
                "        StepSizes(exponent/mantissa): 8/1000 9/0 9/2047 10/5\n",
                "        StepSizes(exponent): 9 10 10 11\n",
                "        Ztlm:0 Stlm:0x50\n",
@@ -516,6 +639,8 @@ foreach (array("Box:jP   offset:0 length:12\n    Signature:0x0D0A870A\n",
                "        (bitstream 7 bytes)\n    EOC(0xFFD9)\n") as $line) {
     check("full.jp2 dump has ".json_encode($line), 1, substr_count($out, $line));
 }
+check("ht.jph dump", 1, substr_count($dumps['ht.jph']['[]'],
+      "        METH:5 PREC:0 APPROX:0 COLPRIMS:9(BT.2020) TRANSFC:16(SMPTE ST 2084 (PQ)) MATCOEFFS:9(BT.2020 non-constant) VIDFRNG:1\n"));
 check("full.jp2 dump -v prints xml", 1, substr_count($dumps['full.jp2']['{"verbose":true}'], "    XML:25 bytes\n<?xml version=\"1.0\"?><x/>\n"));
 check("xlbox.jp2 dump", array(1, 2, 1), array(substr_count($dumps['xlbox.jp2']['[]'], "Box:ftyp offset:12 length:28 (XLBox)\n"),
                                               substr_count($dumps['xlbox.jp2']['[]'], " (XLBox)\n"),
@@ -580,7 +705,7 @@ CODE;
 foreach ($validFiles as $file) {
     list($status, $out, $err) = runPHP(array('-r', $code, "$dataDir/$file"));
     check("$file truncations", array(0, '', 0), array($status, $err, substr_count($out, "WARNING")));
-    if (substr($file, -4) === '.jp2') {
+    if (substr($file, -4) !== '.j2k') {
         check("$file truncations throw only before the signature ends", "throws:0-11:12\n", $out);
     }
 }
@@ -634,6 +759,11 @@ list($status, $out, $err) = runPHP(array('sample/jp2wrap.php', '-f', "$dataDir/r
 $j = parseJ2($out);
 check("jp2wrap -i -a", array(0, '', $newICC, array(array('Cn' => 0, 'Typ' => 1, 'Asoc' => 0))),
       array($status, $err, $j->getICCProfile(), $j->find('jp2h/cdef')->fields['Channels']));
+$part2File = tempnam(sys_get_temp_dir(), 'iojp2');
+file_put_contents($part2File, part2Codestream());
+register_shutdown_function('unlink', $part2File);
+list($status, $out, $err) = runPHP(array('sample/jp2wrap.php', '-f', $part2File));
+check("jp2wrap Part 2 codestream", array(1, '', 1), array($status, $out, preg_match('/^Error: the codestream uses ISO\/IEC 15444-2 extensions /', $err)));
 foreach (array('jp2dump.php', 'jp2colr.php', 'jp2comment.php', 'jp2extract.php', 'jp2info.php', 'jp2rebuild.php', 'jp2wrap.php') as $sample) {
     list($status, $out, $err) = runPHP(array("sample/$sample"));
     check("$sample usage", array(1, '', 1), array($status, $out, substr_count($err, "Usage: php $sample")));
